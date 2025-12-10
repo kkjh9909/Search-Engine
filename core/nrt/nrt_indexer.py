@@ -2,10 +2,10 @@ from queue import Queue
 import threading
 from typing import Any, Dict
 
-from core.inverted_indexer import InvertedIndexer
+from core.index_writer import IndexWriter
 
 class NRTIndexer:
-    def __init__(self, index: InvertedIndexer):
+    def __init__(self, index: IndexWriter):
         self.index = index
         self.queue = Queue()
         self._stop = False
@@ -37,16 +37,6 @@ class NRTIndexer:
                 print(f"Threshold reached ({self.index.flush_threshold}). Flushing segment...")
                 self.index.flush()
                 documents_processed = 0
-
-    # def _run(self):
-    #      while not self._stop:
-    #         try:
-    #             item = self.queue.get(timeout=0.5)
-    #         except Exception:
-    #             continue
-    #         doc_id, text, metadata = item
-    #         self.index.add_document(doc_id, text, metadata)
-    #         self.queue.task_done()
 
     def stop(self):
         self._stop = True

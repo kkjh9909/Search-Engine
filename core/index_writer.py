@@ -1,37 +1,32 @@
 from collections import defaultdict
 import math
 import threading
+
+from .segment.memory_buffer import MemoryBuffer
 from .tokenizer import Tokenizer
 from typing import Any, Counter, List, Dict, Tuple
 from .segment.segment_manager import SegmentManager
 
 
-class InvertedIndexer:
+class IndexWriter:
     def __init__(
         self,
         tokenizer: Tokenizer,
         segment_manager: SegmentManager,
-        k1: float = 1.5,
-        b: float = 0.75,
-        flush_threshold: int = 500,
-        flush_interval_sec: int = 5,
+        memory_buffer: MemoryBuffer
     ):
         self.tokenizer = tokenizer
-        self.k1 = k1
-        self.b = b
+        # ------- Buffer -------
         self.postings: Dict[str, Dict[int, int]] = defaultdict(dict)
         self.doc_len: Dict[int, int] = {}
         self.metadata: Dict[int, Dict[str, Any]] = {}
+        # -----------------------
         self.N = 0
         self._idf_cache: Dict[str, float] = {}
-        self.flush_threshold = flush_threshold
 
         self.segment_manager = segment_manager
-        self.flush_interval_sec = flush_interval_sec
-        self.index_lock = threading.Lock()
-
-        self._flush_timer = threading.Timer(self.flush_interval_sec, self._timed_flush)
-        self._flush_timer.start()
+        self.memory_buffer = memory_buffer
+        self.index_lock = threading.RLock()
 
     def get_in_memory_stats(self) -> Dict[str, Any]:
         with self.index_lock:
@@ -48,19 +43,10 @@ class InvertedIndexer:
         return (self.postings, self.doc_len, self.metadata, self.N)
 
     def add_document(self, doc_id: int, text: str, metadata: Dict[str, Any]):
-        with self.index_lock:
-            
-            tokens = self.tokenizer.tokenize(text)
-            tf = Counter(tokens)
-            for term, freq in tf.items():
-                self.postings[term][doc_id] = freq
-            self.doc_len[doc_id] = len(tokens)
-            self.metadata[doc_id] = metadata
-            self.N = len(self.doc_len)
-            
-            if self.N >= self.flush_threshold:
-                print(f"[Indexer] Document count {self.N} reached threshold. Auto-flushing...")
-            self.flush()
+        tokens = self.tokenizer.tokenize(text)
+        tf = Counter(tokens)
+
+        self.memory_buffer.insert(doc_id, tf, metadata)
 
     def remove_document(self, doc_id: int):
         if doc_id not in self.doc_len:
@@ -78,25 +64,4 @@ class InvertedIndexer:
         self.remove_document(doc_id)
         self.add_document(doc_id, text, metadata)
 
-    def flush(self):
-        with self.index_lock:
-            if not self.postings:
-                return
-        metadata_to_save = self.metadata.copy()
-        for doc_id, meta in metadata_to_save.items():
-            meta["doc_len"] = self.doc_len.get(doc_id, 0)
 
-        self.segment_manager.flush(self.postings, metadata_to_save)
-        self.postings.clear()
-        self.doc_len.clear()
-        self.metadata.clear()
-        self._idf_cache.clear()
-        self.N = 0
-
-    def _timed_flush(self):
-        with self.index_lock:
-            if self.N > 0:
-                self.flush()
-
-        self._flush_timer = threading.Timer(self.flush_interval_sec, self._timed_flush)
-        self._flush_timer.start()

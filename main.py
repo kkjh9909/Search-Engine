@@ -1,12 +1,18 @@
 import time
 import os
-from core.inverted_indexer import InvertedIndexer
+from core.index_writer import IndexWriter
+from core.segment.segment_file_writer import \
+    SegmentFileWriter
 from core.segment.segment_manager import SegmentManager
+from core.segment.memory_buffer import MemoryBuffer
 from core.tokenizer import Tokenizer
 from core.document_builder import DocumentBuilder
 from core.nrt.nrt_indexer import NRTIndexer
 from service.query_engine import QueryEngine
 from test.test_runner import TestIngestionRunner
+from dotenv import load_dotenv
+
+load_dotenv()
 
 DB_HOST = os.getenv("DB_HOST")
 DB_USER = os.getenv("DB_USER")
@@ -15,13 +21,13 @@ DB_NAME = os.getenv("DB_NAME")
 
 def setup_components():
     tokenizer = Tokenizer(mode='simple')
-    manager = SegmentManager()
-    indexer = InvertedIndexer(
+    file_writer = SegmentFileWriter()
+    manager = SegmentManager(file_writer=file_writer)
+    memory_buffer = MemoryBuffer(segment_manager=manager)
+    indexer = IndexWriter(
         tokenizer=tokenizer, 
         segment_manager=manager,
-        k1=1.5, b=0.75,
-        flush_threshold=1000,
-        flush_interval_sec=5
+        memory_buffer=memory_buffer,
     )
 
     builder = DocumentBuilder(

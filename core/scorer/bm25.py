@@ -4,7 +4,7 @@ from typing import Any, Dict, List
 
 
 class BM25:
-    def __init__(self, k1: float, b: float, global_stats: Dict[str, Any]):
+    def __init__(self, global_stats: Dict[str, Any], k1: float = 1.2, b: float = 0.75):
         self.k1 = k1
         self.b = b
         self.global_N = global_stats.get('N', 1) 

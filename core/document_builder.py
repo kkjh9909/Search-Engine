@@ -1,3 +1,4 @@
+import time
 from typing import Any, Dict
 import pymysql
 
@@ -41,6 +42,8 @@ class DocumentBuilder:
             LEFT JOIN label l ON l.id = il.label_id 
             LIMIT {limit} OFFSET {offset};
         """
+        
+        time.sleep(2)  # Simulate delay
         
         with self.conn.cursor() as cursor:
             cursor.execute(sql)

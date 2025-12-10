@@ -1,10 +1,10 @@
 from typing import Any, Dict
-from core.inverted_indexer import InvertedIndexer
+from core.index_writer import IndexWriter
 from core.scorer.bm25 import BM25
 from core.segment.segment_manager import SegmentManager
 
 class QueryEngine:
-    def __init__(self, indexer: InvertedIndexer, segment_manager: SegmentManager):
+    def __init__(self, indexer: IndexWriter, segment_manager: SegmentManager):
         self.indexer = indexer
         self.segment_manager = segment_manager
 
@@ -33,26 +33,6 @@ class QueryEngine:
                 result.add(doc_id)
         return result
 
-    # def execute(self, dsl: Dict[str, Any]) -> Dict[str, Any]:
-    #     # {"match": "kafka consumer", "filters": {"language":"python","labels":["bug"],"stars_range":[10,10000]}, "size":10}
-        
-    #     match_text = dsl.get('match', '')
-    #     filters = dsl.get('filters', {})
-    #     size = dsl.get('size', 10)
-    #     results = self.index.search(match_text, filters=filters, top_k=size)
-        
-    #     hits = []
-    #     for doc_id, score in results:
-    #         hits.append({
-    #             'id': doc_id,
-    #             'score': score,
-    #             'metadata': self.index.metadata.get(doc_id, {})
-    #         })
-    #     return {'hits': hits, 'total': len(hits)}
-    
-    # def search(self, term: str):
-    #     return self.index.index.get(term.lower(), [])
-    
     def execute(self, dsl: Dict[str, Any]) -> Dict[str, Any]:
         match_text = dsl.get('match', '')
         filters = dsl.get('filters', {})
@@ -67,7 +47,7 @@ class QueryEngine:
         mem_stats = self.indexer.get_in_memory_stats()
         global_stats = self.segment_manager.get_global_stats(mem_stats)
         
-        scorer = BM25(self.indexer.k1, self.indexer.b, global_stats)
+        scorer = BM25(global_stats=global_stats)
         
         postings, doc_len_map, metadata_mem, _ = self.indexer.get_in_memory_data()
         candidates_mem = set().union(*(postings.get(t, {}).keys() for t in tokens))

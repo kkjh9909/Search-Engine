@@ -7,34 +7,35 @@ import threading
 import time
 from typing import Any, Dict, Tuple, List
 
-# from core.inverted_indexer import InvertedIndexer
+from core.segment.segment_file_writer import \
+    SegmentFileWriter
 from core.segment.segment_reader import SegmentReader
-from .segment_writer import SegmentWriter
 
+# Write system segment files
 class SegmentManager:
-    def __init__(self):
-        self.writer = SegmentWriter()
+    def __init__(self, file_writer: SegmentFileWriter):
         self.segment_counter = 0
-        
+
+        self.file_writer = file_writer
         self.active_segments: List[str] = []
         self.lock = threading.Lock()
         
         self.merge_thread = threading.Thread(target=self._merge_segments, daemon=True)
         self.merge_thread.start()
 
-    def flush(self, postings: Dict[str, Dict[int, int]], metadata: Dict[int, Dict[str, Any]]) -> str:
-        path = self.writer.write_segment(
+    def flush(self, postings: Dict[str, Dict[int, int]], metadata: Dict[int, Dict[str, Any]]):
+        path = self.file_writer.write_segment(
             segment_id=self.segment_counter,
-            postings=postings, 
+            postings=postings,
             metadata=metadata
         )
-        
+
         with self.lock:
             self.active_segments.append(path)
             self.segment_counter += 1
-        
+
         return path
-    
+
     def _merge_segments(self):
         MERGE_INTERVAL = 30
         
@@ -68,7 +69,7 @@ class SegmentManager:
             merged_metadata.update(reader.metadata)
             
         new_segment_id = self.segment_counter
-        new_seg_path = self.writer.write_segment(
+        new_seg_path = self.file_writer.write_segment(
             segment_id=new_segment_id,
             postings=merged_postings,
             metadata=merged_metadata
@@ -120,9 +121,6 @@ class SegmentManager:
             segments_to_check = list(self.active_segments)
         
         for seg_path in segments_to_check:
-            # ⭐️ (가정) SegmentReader는 통계나 전체 데이터를 로드할 수 있습니다.
-            # 효율을 위해 통계 파일(stats.json)을 별도로 관리하는 것이 좋지만, 
-            # 여기서는 SegmentReader를 사용해 로드한다고 가정합니다.
             try:
                 reader = SegmentReader(seg_path) 
                 N_disk += len(reader.metadata)
@@ -133,7 +131,6 @@ class SegmentManager:
             except Exception:
                 continue
 
-        # 3. 글로벌 통계 합산
         global_N = N_mem + N_disk
         global_total_len = total_len_mem + total_len_disk
         global_avgdl = (global_total_len / global_N) if global_N > 0 else 1

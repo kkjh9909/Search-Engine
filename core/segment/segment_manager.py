@@ -7,8 +7,7 @@ import threading
 import time
 from typing import Any, Dict, Tuple, List
 
-from core.segment.segment_file_writer import \
-    SegmentFileWriter
+from core.segment.segment_file_writer import SegmentFileWriter
 from core.segment.segment_reader import SegmentReader
 
 # Write system segment files
@@ -19,9 +18,26 @@ class SegmentManager:
         self.file_writer = file_writer
         self.active_segments: List[str] = []
         self.lock = threading.Lock()
-        
-        self.merge_thread = threading.Thread(target=self._merge_segments, daemon=True)
-        self.merge_thread.start()
+        self.generation = 0
+
+        self._recover_segments()
+
+    def _recover_segments(self):
+        print("[Recover] Recovering segments...")
+
+        active_paths, generation = self.file_writer.read_latest_commit()
+
+        self.active_segments = active_paths
+        self.segment_counter = generation
+
+        max_id = -1
+        for path in active_paths:
+            seg_id = int(path.split("_")[-1].split(".")[0])
+            max_id = max(max_id, seg_id)
+
+        self.segment_counter = max_id + 1
+
+        print(f"[Recover] Complete loading segments {len(self.active_segments)} segments up to generation {generation}.")
 
     def flush(self, postings: Dict[str, Dict[int, int]], metadata: Dict[int, Dict[str, Any]]):
         path = self.file_writer.write_segment(
@@ -33,64 +49,9 @@ class SegmentManager:
         with self.lock:
             self.active_segments.append(path)
             self.segment_counter += 1
+        self.commit()
 
         return path
-
-    def _merge_segments(self):
-        MERGE_INTERVAL = 30
-        
-        MIN_SEGMENTS_TO_MERGE = 5
-        while True:
-            time.sleep(MERGE_INTERVAL)
-            
-            with self.lock:
-                if len(self.active_segments) >= MIN_SEGMENTS_TO_MERGE:
-                    segments_to_merge = self.active_segments[:MIN_SEGMENTS_TO_MERGE]
-                else:
-                    segments_to_merge = []
-            
-            if segments_to_merge:
-                print(f"[Merge] Merging {len(segments_to_merge)} segments: {segments_to_merge}...")
-                self._merge(segments_to_merge)
-                
-    def _merge(self, segments_to_merge: List[str]):
-        merged_postings = {}
-        merged_metadata = {}
-        
-        for seg_path in segments_to_merge:
-            reader = SegmentReader(seg_path)
-            
-            for term, postings_list in reader.postings.items():
-                if term not in merged_postings:
-                    merged_postings[term] = {}
-                
-                merged_postings[term].update(postings_list)
-                
-            merged_metadata.update(reader.metadata)
-            
-        new_segment_id = self.segment_counter
-        new_seg_path = self.file_writer.write_segment(
-            segment_id=new_segment_id,
-            postings=merged_postings,
-            metadata=merged_metadata
-        )
-        
-        with self.lock:
-            self.active_segments = [
-                seg for seg in self.active_segments if seg not in segments_to_merge
-            ]
-            self.active_segments.append(new_seg_path)
-            
-            self.segment_counter += 1
-
-        for seg_path in segments_to_merge:
-            try:
-                os.remove(seg_path)
-                print(f"[Merge] Successfully deleted old segment: {seg_path}")
-            except OSError as e:
-                print(f"[Merge Error] Failed to delete {seg_path}: {e}")
-
-        print(f"[Merge] Completed. New segment created: {new_seg_path}")
           
     def multi_segment_search(self, tokens: List[str], filters: Dict[str, Any]) -> List[Dict[str, Any]]:
         all_raw_data = []
@@ -144,3 +105,86 @@ class SegmentManager:
             'avgdl': global_avgdl,
             'df': dict(global_df)
         }
+
+    def _build_inverted_index(self, buffer):
+        postings = defaultdict(dict)
+        metadata = {}
+
+        for doc in buffer:
+            doc_id = doc['id']
+            tokens = doc['text'].split()
+            metadata[doc_id] = {"doc_len": len(tokens)}
+
+            for token in tokens:
+                postings[token][doc_id] = postings[token].get(doc_id, 0) + 1
+
+        return postings, metadata
+
+    def refresh(self, buffer_data: List[Dict]):
+        if not buffer_data:
+            return
+
+        postings, metadata = self._build_inverted_index(buffer_data)
+
+        with self.lock:
+            path = self.file_writer.write_segment_cache(
+                segment_id=self.segment_counter,
+                postings=postings,
+                metadata=metadata
+            )
+
+            self.active_segments.append(path)
+            self.segment_counter += 1
+
+    def commit(self):
+        segments_snapshot = None
+
+        print(f"[SegmentManager] Committing {len(self.active_segments)} segments...")
+        with self.lock:
+            if not self.active_segments:
+                return
+            segments_snapshot = list(self.active_segments)
+            self.generation += 1
+            generation = self.generation
+
+        self.file_writer.commit_metadata(
+            segment_list=segments_snapshot,
+            generation=generation
+        )
+
+    """머지 대상이 있는지 확인하고 리스트 반환"""
+    def get_merge_candidates(self, min_segments=5):
+        with self.lock:
+            if len(self.active_segments) >= min_segments:
+                return self.active_segments[:min_segments]
+        return None
+
+    def merge(self, segments_to_merge: List[str]):
+        if not segments_to_merge:
+            return
+
+        merged_postings = {}
+        merged_metadata = {}
+        for seg_path in segments_to_merge:
+            reader = SegmentReader(seg_path)
+            for term, postings_list in reader.postings.items():
+                merged_postings.setdefault(term, {}).update(postings_list)
+            merged_metadata.update(reader.metadata)
+
+        new_seg_path = self.file_writer.write_segment(
+            segment_id=self.segment_counter,
+            postings=merged_postings,
+            metadata=merged_metadata
+        )
+
+        with self.lock:
+            self.active_segments = [s for s in self.active_segments if s not in segments_to_merge]
+            self.active_segments.append(new_seg_path)
+            self.segment_counter += 1
+
+        self.commit()
+
+        for path in segments_to_merge:
+            if os.path.exists(path):
+                os.remove(path)
+

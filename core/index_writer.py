@@ -64,4 +64,11 @@ class IndexWriter:
         self.remove_document(doc_id)
         self.add_document(doc_id, text, metadata)
 
+    def collect_buffer_for_refresh(self) -> List[Dict]:
+        """ 리프레시를 위해 현재 버퍼의 데이터를 싹 비우고 리스트로 반환 """
+        with self.index_lock:
+            # MemoryBuffer에서 데이터를 꺼내오는 방식 (구현에 따라 다름)
+            # 예: return self.memory_buffer.flush_all()
+            data = self.memory_buffer.get_all_and_clear()
+            return data
 

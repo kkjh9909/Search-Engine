@@ -30,9 +30,9 @@ class MemoryBuffer:
 
         self.current_bytes = 0
 
-        self._flush_timer = threading.Timer(
-            self.flush_interval_sec,
-            self._timed_flush)
+        # self._flush_timer = threading.Timer(
+        #     self.flush_interval_sec,
+        #     self._timed_flush)
 
         self.postings = defaultdict(dict)
         self.metadata = {}
@@ -46,15 +46,13 @@ class MemoryBuffer:
         self.segment_manager = segment_manager
 
         self.flush_queue = Queue()
-        self.flush_thread = threading.Thread(target=self._flush_worker, daemon=True)
-        self.flush_thread.start()
+        # self.flush_thread = threading.Thread(target=self._flush_worker, daemon=True)
+        # self.flush_thread.start()
 
         self.is_flushing = False
 
     def insert(self, doc_id, tokens, metadata):
         with self.index_lock:
-            self.last_insert_time = time.time()
-
             for term, freq in tokens.items():
                 self.postings[term][doc_id] = freq
             self.metadata[doc_id] = metadata
@@ -66,47 +64,76 @@ class MemoryBuffer:
             )
             self.current_bytes += doc_size
 
-            if self.max_bytes <= self.current_bytes or self.max_docs <= len(self.metadata):
-                self.request_flush()
+            # if self.max_bytes <= self.current_bytes or self.max_docs <= len(self.metadata):
+            #     self.request_flush()
 
-    def request_flush(self):
+    def get_count(self):
         with self.index_lock:
-            if not self.is_flushing:
-                self.flush_queue.put(1)
+            return len(self.metadata)
 
-    def _flush_worker(self):
-        while True:
-            self.flush_queue.get()
-            self._flush()
-            self.flush_queue.task_done()
-
-    def _flush(self):
+    def is_full(self):
         with self.index_lock:
-            if not self.postings:
-                return
+            return len(self.metadata) >= self.max_docs or self.current_bytes >= self.max_bytes
 
-            self.is_flushing = True
+    def collect_data(self):
+        with self.index_lock:
+            if not self.metadata:
+                return None
 
             metadata_to_save = self.metadata.copy()
             for doc_id, meta in metadata_to_save.items():
                 meta["doc_len"] = self.doc_len[doc_id]
-
             postings_to_save = dict(self.postings)
 
+            # 버퍼 초기화
             self.postings.clear()
             self.metadata.clear()
             self.doc_len.clear()
             self.current_bytes = 0
 
-        self.segment_manager.flush(postings_to_save, metadata_to_save)
+            return postings_to_save, metadata_to_save
 
-        with self.index_lock:
-            self.is_flushing = False
 
-    def _timed_flush(self):
-        while True:
-            time.sleep(self.flush_interval_sec)
-            with self.index_lock:
-                idle = (time.time() - self.last_insert_time) >= self.flush_interval_sec
-                if idle and self.metadata:
-                    self.request_flush()
+
+    # def request_flush(self):
+    #     with self.index_lock:
+    #         if not self.is_flushing:
+    #             print(f"[MEMORY] Flush start...")
+    #             self.flush_queue.put(1)
+
+    # def _flush_worker(self):
+    #     while True:
+    #         self.flush_queue.get()
+    #         self._flush()
+    #         self.flush_queue.task_done()
+    #
+    # def _flush(self):
+    #     with self.index_lock:
+    #         if not self.postings:
+    #             return
+    #         print(f"[MEMORY] Flushing...")
+    #         self.is_flushing = True
+    #
+    #         metadata_to_save = self.metadata.copy()
+    #         for doc_id, meta in metadata_to_save.items():
+    #             meta["doc_len"] = self.doc_len[doc_id]
+    #
+    #         postings_to_save = dict(self.postings)
+    #
+    #         self.postings.clear()
+    #         self.metadata.clear()
+    #         self.doc_len.clear()
+    #         self.current_bytes = 0
+    #
+    #     self.segment_manager.flush(postings_to_save, metadata_to_save)
+    #
+    #     with self.index_lock:
+    #         self.is_flushing = False
+    #
+    # def _timed_flush(self):
+    #     while True:
+    #         time.sleep(self.flush_interval_sec)
+    #         with self.index_lock:
+    #             idle = (time.time() - self.last_insert_time) >= self.flush_interval_sec
+    #             if idle and self.metadata:
+    #                 self.request_flush()

@@ -1,7 +1,7 @@
 import json
 import os
-import \
-    time
+import time
+import platform
 from typing import List, Tuple
 
 from config import SEGMENT_DIR
@@ -67,11 +67,12 @@ class SegmentFileWriter:
             raise
 
         os.replace(temp_path, final_path)
-        dir_fd = os.open(self.segment_dir, os.O_DIRECTORY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+        if hasattr(os, "O_DIRECTORY"):
+            dir_fd = os.open(self.segment_dir, os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
 
         return final_path
 

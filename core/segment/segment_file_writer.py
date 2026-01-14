@@ -3,14 +3,13 @@ import os
 import time
 import platform
 from typing import List, Tuple
-
-from config import SEGMENT_DIR
+from cluster_config import SEGMENT_DIR, NODE_ID
 
 class SegmentFileWriter:
-    COMMIT_FILE = "segments_metadata.json"
+    COMMIT_FILE = f"segments_metadata.json"
 
     def __init__(self):
-        self.segment_dir = SEGMENT_DIR
+        self.segment_dir = SEGMENT_DIR        
         os.makedirs(SEGMENT_DIR, exist_ok=True)
 
     """ 세그먼트 페이지 캐시 파일 생성"""

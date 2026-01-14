@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from cluster_config import NODE_ID
 from collections import defaultdict
 import json
 import os
@@ -165,14 +166,9 @@ class SegmentManager:
             segment_list=segments_snapshot,
             generation=generation
         )
+        print(f"[{NODE_ID}] Committed {len(segments_snapshot)} segments to metadata.")
 
-    """머지 대상이 있는지 확인하고 리스트 반환"""
-    def get_merge_candidates(self, min_segments=5):
-        with self.lock:
-            if len(self.active_segments) >= min_segments:
-                return self.active_segments[:min_segments]
-        return None
-    
+   
     """
     가장 오래된 세그먼트 5개를 머지 후보로 반환
     TODO: 파일 크기 기반으로 개선 가능
@@ -185,91 +181,72 @@ class SegmentManager:
                 
         return []
 
-    # def merge(self, segments_to_merge: List[str]):
-    #     if not segments_to_merge:
-    #         return
-
-    #     merged_postings = {}
-    #     merged_metadata = {}
-        
-    #     for seg_path in sorted(segments_to_merge):
-    #         reader = SegmentReader(seg_path)
-            
-    #         for doc_id, meta in reader.metadata.items():
-    #             if meta.get('_op') == "delete":
-    #                 if doc_id in merged_metadata:
-    #                     del merged_metadata[doc_id]
-    #             else:
-    #                 merged_metadata[doc_id] = meta
-                    
-    #         for term, postings_list in reader.postings.items():
-    #             if term in merged_postings:
-    #                 merged_postings[term] = {}
-                    
-    #             for doc_id, freq in postings_list.items():
-    #                 if doc_id in merged_metadata:
-    #                     merged_postings[term][doc_id] = freq
-    #                 else:
-    #                     if doc_id in merged_postings[term]:
-    #                         del merged_postings[term][doc_id]
-        
-    #     merged_postings = {k: v for k, v in merged_postings.items() if v}
     def merge(self, segments_to_merge: List[str]):
-        if not segments_to_merge:
+        print(f"[{NODE_ID}] === MERGE PROCESS STARTED ===")
+        print(f"[{NODE_ID}] Targets: {segments_to_merge}")
+        if not segments_to_merge or len(segments_to_merge) < 2:
             return
 
-        temp_postings = {}
-        merged_metadata = {}
+        try:
+            temp_postings = {}
+            merged_metadata = {}
+            
+            for seg_path in sorted(segments_to_merge):
+                reader = SegmentReader(seg_path)
+                try:
+                    for doc_id, meta in reader.metadata.items():
+                        if meta.get('_op') == 'delete':
+                            if doc_id in merged_metadata:
+                                del merged_metadata[doc_id]
+                        else:
+                            merged_metadata[doc_id] = meta
+                finally:
+                    pass
+
+            merged_postings = {}
+            for seg_path in segments_to_merge:
+                reader = SegmentReader(seg_path)
+                for term, postings_list in reader.postings.items():
+                    if term not in merged_postings:
+                        merged_postings[term] = {}
+                    
+                    for doc_id, freq in postings_list.items():
+                        if doc_id in merged_metadata:
+                            merged_postings[term][doc_id] = freq
+
         
-        # 1. 모든 세그먼트의 메타데이터를 먼저 합쳐서 "최종 생존자 목록" 확정
-        # sorted를 통해 최신 삭제 마커가 이전의 upsert를 덮어쓰도록 함
-        for seg_path in sorted(segments_to_merge):
-            reader = SegmentReader(seg_path)
-            for doc_id, meta in reader.metadata.items():
-                if meta.get('_op') == 'delete':
-                    # 삭제 마커라면 생존자 목록에서 제거
-                    if doc_id in merged_metadata:
-                        del merged_metadata[doc_id]
-                else:
-                    # 일반 문서라면 생존자 목록에 추가/업데이트
-                    merged_metadata[doc_id] = meta
+            merged_postings = {k: v for k, v in merged_postings.items() if v}
 
-        # 2. 생존자 목록에 있는 doc_id의 포스팅만 합침
-        merged_postings = {}
-        for seg_path in segments_to_merge:
-            reader = SegmentReader(seg_path)
-            for term, postings_list in reader.postings.items():
-                if term not in merged_postings:
-                    merged_postings[term] = {}
-                
-                for doc_id, freq in postings_list.items():
-                    # 오직 '최종 생존자 목록'에 있는 문서만 새 역색인에 포함
-                    if doc_id in merged_metadata:
-                        merged_postings[term][doc_id] = freq
+            unique_seg_id = f"{NODE_ID}_{self.segment_counter}"
+            new_seg_path = self.file_writer.write_segment(
+                segment_id=unique_seg_id,
+                postings=merged_postings,
+                metadata=merged_metadata
+            )
 
-        # 3. 단어가 하나도 남지 않은 단어(term) 정리
-        merged_postings = {k: v for k, v in merged_postings.items() if v}
+            with self.lock:
+                normalized_to_merge = {os.path.normpath(p) for p in segments_to_merge}
+    
+                self.active_segments = [
+                    s for s in self.active_segments 
+                    if os.path.normpath(s if isinstance(s, str) else s.path) not in normalized_to_merge
+                ]
+                self.active_segments.append(new_seg_path)
+                self.segment_counter += 1
 
-        # --- 이후 쓰기 로직 ---
-        new_seg_path = self.file_writer.write_segment(
-            segment_id=self.segment_counter,
-            postings=merged_postings,
-            metadata=merged_metadata
-        )
-        new_seg_path = self.file_writer.write_segment(
-            segment_id=self.segment_counter,
-            postings=merged_postings,
-            metadata=merged_metadata
-        )
+            self.commit()
 
-        with self.lock:
-            self.active_segments = [s for s in self.active_segments if s not in segments_to_merge]
-            self.active_segments.append(new_seg_path)
-            self.segment_counter += 1
-
-        self.commit()
-
-        for path in segments_to_merge:
-            if os.path.exists(path):
-                os.remove(path)
+            for path in segments_to_merge:
+                try:
+                    normalized_path = os.path.abspath(path)
+                    if os.path.exists(path):
+                        os.remove(path)
+                        print(f"[{NODE_ID}] [Physical Delete] Success: {path}")
+                except Exception as e:
+                    print(f"[{NODE_ID}] [Physical Delete] Critical Error: {path}. {e}")
+            print(f"[{NODE_ID}] Merge success!! {len(segments_to_merge)} -> 1")
+        except Exception as e:
+            import traceback
+            print(f"[{NODE_ID}] Merge critical error!!: {e}")
+            traceback.print_exc()
 

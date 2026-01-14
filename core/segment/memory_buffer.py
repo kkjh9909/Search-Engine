@@ -5,7 +5,7 @@ import time
 from queue import Queue
 from collections import defaultdict
 
-from config import SEGMENT_DIR
+from cluster_config import SEGMENT_DIR
 from core.segment.segment_manager import SegmentManager
 
 # Write In-Memory Buffer

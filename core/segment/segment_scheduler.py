@@ -24,15 +24,28 @@ class SegmentScheduler:
         
         self.merge_executor = ThreadPoolExecutor(max_workers=2)
         self.running = True
-        self.thread = threading.Thread(target=self._run_loop, daemon=True)
-        self.thread.start()
-
-    def _run_loop(self):
+        
+        self.threads = []
+        self.threads.append(threading.Thread(target=self._refresh_loop, daemon=True, name="Refresh_Thread"))
+        self.threads.append(threading.Thread(target=self._merge_loop, daemon=True, name="Merge_Thread"))
+        self.threads.append(threading.Thread(target=self._commit_loop, daemon=True, name="Commit_Thread"))
+        for t in self.threads:
+            t.start()
+            
+    def _refresh_loop(self):
         while self.running:
             self.maybe_refresh()
-            self.maybe_commit()
+            time.sleep(0.5)
+
+    def _merge_loop(self):
+        while self.running:
             self.maybe_merge()
-            time.sleep(0.1)
+            time.sleep(1.0)
+            
+    def _commit_loop(self):
+        while self.running:
+            self.maybe_commit()
+            time.sleep(5.0)
 
     def maybe_refresh(self):
         now = time.time()
@@ -50,7 +63,6 @@ class SegmentScheduler:
     def maybe_commit(self):
         """페이지 캐시 -> 물리 디스크 (Flush/Commit)"""
         now = time.time()
-        # 조건: 커밋 주기가 되었을 때
         if now - self.last_commit_time >= self.commit_interval:
             self.segment_manager.commit()
             self.last_commit_time = now

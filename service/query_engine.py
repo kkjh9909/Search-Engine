@@ -2,6 +2,7 @@ from typing import Any, Dict
 from core.index_writer import IndexWriter
 from core.scorer.bm25 import BM25
 from core.segment.segment_manager import SegmentManager
+from models.QueryRequest import QueryRequest
 
 class QueryEngine:
     def __init__(self, indexer: IndexWriter, segment_manager: SegmentManager):
@@ -32,22 +33,26 @@ class QueryEngine:
             if ok:
                 result.add(doc_id)
         return result
-
-    def execute(self, dsl: Dict[str, Any]) -> Dict[str, Any]:
-        match_text = dsl.get('match', '')
-        filters = dsl.get('filters', {})
-        size = dsl.get('size', 10)
+    
+    def execute(self, query: QueryRequest) -> Dict[str, Any]:
+        match_text = query.match
+        filters = query.filters
+        size = query.size
+        
+        if query.provided_stats:
+            global_stats = query.provided_stats
+        else:
+            mem_stats = self.indexer.get_in_memory_stats()
+            global_stats = self.segment_manager.get_global_stats(mem_stats)
+            
+        
         
         tokens = self.indexer.tokenizer.tokenize(match_text)
         if not tokens:
             return {'hits': [], 'total': 0}
         
-        all_scored_results = []
-        
-        mem_stats = self.indexer.get_in_memory_stats()
-        global_stats = self.segment_manager.get_global_stats(mem_stats)
-        
         scorer = BM25(global_stats=global_stats)
+        all_scored_results = []
         
         postings, doc_len_map, metadata_mem, _ = self.indexer.get_in_memory_data()
         candidates_mem = set().union(*(postings.get(t, {}).keys() for t in tokens))
@@ -82,3 +87,30 @@ class QueryEngine:
     
     def search(self, term: str):
         return self.indexer.postings.get(term.lower(), {})
+    
+    def get_term_stats(self, tokens: list):
+        stats = {}
+        mem_stats = self.indexer.get_in_memory_stats()
+        global_stats = self.segment_manager.get_global_stats(mem_stats)
+        
+        for token in tokens:
+            term_info = {
+                'doc_freq': 0,
+                'total_term_freq': 0
+            }
+            term = token.lower()
+            if term in self.indexer.postings:
+                term_info['doc_freq'] += len(self.indexer.postings[term])
+                term_info['total_term_freq'] += sum(self.indexer.postings[term].values())
+            seg_stats = self.segment_manager.get_term_stats(term)
+            term_info['doc_freq'] += seg_stats.get('doc_freq', 0)
+            term_info['total_term_freq'] += seg_stats.get('total_term_freq', 0)
+            stats[term] = term_info
+        return stats
+    
+        
+    def get_node_stats(self):
+        mem_stats = self.indexer.get_in_memory_stats()
+        global_stats = self.segment_manager.get_global_stats(mem_stats)
+        
+        return global_stats
